@@ -87,6 +87,7 @@ void main() {
     });
 
     final service = LanTransferService(
+      confirmationTimeout: const Duration(milliseconds: 100),
       connectionTimeout: const Duration(milliseconds: 200),
       clipboardTimeout: const Duration(milliseconds: 100),
     );

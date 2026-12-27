@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
 
+import '../models/incoming_transfer.dart';
 import '../models/lan_peer.dart';
 import '../models/received_item.dart';
 import '../services/lan_transfer_service.dart';
@@ -23,16 +24,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   LanPeer? _selectedPeer;
   _SendState _sendState = _SendState.idle;
   String? _status;
+  int _sendId = 0;
+  Future<void> _dialogs = Future.value();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.service.addListener(_handleServiceChanged);
+    widget.service.onOffer = (transfer) {
+      _dialogs = _dialogs.then((_) => _confirmReceive(transfer));
+    };
   }
 
   @override
   void dispose() {
+    widget.service.onOffer = null;
     widget.service.removeListener(_handleServiceChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -206,79 +213,126 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _confirmReceive(IncomingTransfer transfer) async {
+    if (!mounted || transfer.answered) {
+      transfer.respond(false);
+      return;
+    }
+    final navigator = Navigator.of(context);
+    final name = transfer.fileName;
+    final risky = name != null && IncomingTransfer.risky(name);
+    final sender = transfer.sender.isEmpty ? '未知设备' : transfer.sender;
+    final size = transfer.size < 1024
+        ? '${transfer.size} B'
+        : transfer.size < 1024 * 1024
+            ? '${(transfer.size / 1024).toStringAsFixed(1)} KiB'
+            : '${(transfer.size / 1024 / 1024).toStringAsFixed(2)} MiB';
+    final route = DialogRoute<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) {
+        final colors = Theme.of(context).colorScheme;
+        return AlertDialog(
+          scrollable: true,
+          icon: Icon(
+              risky
+                  ? Icons.warning_amber
+                  : name == null
+                      ? Icons.content_paste
+                      : Icons.file_download_outlined,
+              color: risky ? colors.error : colors.primary),
+          title: Text(name == null ? '接收剪贴板文本？' : '接收文件？'),
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(sender, maxLines: 2, overflow: TextOverflow.ellipsis),
+              Text('${transfer.address} · 身份未验证'),
+              const Divider(height: 24),
+              if (name != null) Text(name, textDirection: TextDirection.ltr),
+              Text(size),
+              if (risky)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Text('此文件可能运行程序或更改系统设置。请先核对发送方。',
+                      style: TextStyle(color: colors.error)),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+                autofocus: true,
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('拒绝')),
+            FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('接收')),
+          ],
+        );
+      },
+    );
+    unawaited(transfer.answer.then((_) {
+      if (route.isActive) navigator.removeRoute(route);
+    }));
+    transfer.respond(await navigator.push(route) ?? false);
+  }
+
   void _selectPeer(LanPeer peer) {
+    if (_selectedPeer?.deviceId == peer.deviceId &&
+        _sendState == _SendState.sending) {
+      return;
+    }
     setState(() {
+      _sendId++;
       _selectedPeer = peer;
       _status = null;
       _sendState = _SendState.idle;
     });
   }
 
-  Future<void> _sendClipboard() async {
-    final peer = _selectedPeer;
-    if (peer == null || _sendState == _SendState.sending) {
-      return;
-    }
+  Future<void> _sendClipboard() => _send(isFile: false);
+  Future<void> _sendFile() => _send(isFile: true);
 
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    final text = data?.text ?? '';
-    if (text.trim().isEmpty) {
+  Future<void> _send({required bool isFile}) async {
+    if (_selectedPeer == null || _sendState == _SendState.sending) return;
+    final id = ++_sendId;
+    bool current() => mounted && _sendId == id;
+    void update(_SendState state, String? status) {
+      if (!current()) return;
       setState(() {
-        _sendState = _SendState.warning;
-        _status = '剪贴板为空';
+        _sendState = state;
+        _status = status;
       });
-      return;
     }
 
-    await _runAction(
-      () => widget.service.sendClipboard(peer, text),
-      '剪贴板已发送到 ${peer.deviceName}',
-    );
-  }
-
-  Future<void> _sendFile() async {
-    final peer = _selectedPeer;
-    if (peer == null || _sendState == _SendState.sending) {
-      return;
-    }
-
-    final file = await openFile();
-    if (file == null) {
-      return;
-    }
-
-    await _runAction(
-      () async {
-        final length = await file.length();
-        await widget.service.sendFile(
-          peer,
-          fileName: file.name,
-          fileLength: length,
-          bytes: file.openRead(),
-        );
-      },
-      '文件已发送到 ${peer.deviceName}',
-    );
-  }
-
-  Future<void> _runAction(
-      Future<void> Function() action, String success) async {
-    setState(() {
-      _sendState = _SendState.sending;
-      _status = '正在发送...';
-    });
-
+    update(_SendState.sending, '正在发送...');
     try {
-      await action();
-      setState(() {
-        _sendState = _SendState.success;
-        _status = success;
-      });
+      if (isFile) {
+        final file = await openFile();
+        if (file == null) {
+          update(_SendState.idle, null);
+          return;
+        }
+        final length = await file.length();
+        if (!current()) return;
+        final peer = _selectedPeer!;
+        await widget.service.sendFile(peer,
+            fileName: file.name, fileLength: length, bytes: file.openRead());
+        update(_SendState.success, '文件已发送到 ${peer.deviceName}');
+      } else {
+        final data = await Clipboard.getData(Clipboard.kTextPlain);
+        if (!current()) return;
+        final text = data?.text ?? '';
+        if (text.trim().isEmpty) {
+          update(_SendState.warning, '剪贴板为空');
+          return;
+        }
+        final peer = _selectedPeer!;
+        await widget.service.sendClipboard(peer, text);
+        update(_SendState.success, '剪贴板已发送到 ${peer.deviceName}');
+      }
     } catch (error) {
-      setState(() {
-        _sendState = _SendState.error;
-        _status = error.toString();
-      });
+      update(_SendState.error, error.toString());
     }
   }
 
@@ -299,6 +353,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
 
+    if (IncomingTransfer.risky(item.detail)) {
+      if (!mounted) return;
+      final open = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: const Text('打开高风险文件？'),
+          content: Text('${item.title}\n\n此文件可能执行代码。仅在确认文件来源和用途后打开。'),
+          actions: [
+            TextButton(
+                autofocus: true,
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('取消')),
+            FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('仍要打开')),
+          ],
+        ),
+      );
+      if (open != true) return;
+    }
     final result = await OpenFilex.open(item.detail);
     if (result.type == ResultType.done) {
       _showMessage('已打开文件');
@@ -440,6 +515,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     if (updated == null) {
       setState(() {
+        _sendId++;
         _selectedPeer = null;
         _sendState = _SendState.warning;
         _status = '目标设备已离线';
@@ -484,6 +560,7 @@ class _ReactiveTopBar extends StatelessWidget implements PreferredSizeWidget {
           title: title,
           selectedPeer: selected,
           peerCount: service.peers.length,
+          discoveryError: service.discoveryError,
           localDeviceName: service.localDeviceName,
           localPort: service.localPort,
           localAddresses: service.localAddresses,
@@ -511,6 +588,7 @@ class _TopBar extends StatelessWidget implements PreferredSizeWidget {
   const _TopBar({
     required this.title,
     required this.peerCount,
+    required this.discoveryError,
     required this.selectedPeer,
     required this.localDeviceName,
     required this.localPort,
@@ -519,6 +597,7 @@ class _TopBar extends StatelessWidget implements PreferredSizeWidget {
 
   final String title;
   final int peerCount;
+  final String? discoveryError;
   final LanPeer? selectedPeer;
   final String localDeviceName;
   final int? localPort;
@@ -575,10 +654,15 @@ class _TopBar extends StatelessWidget implements PreferredSizeWidget {
       actions: [
         Padding(
           padding: const EdgeInsets.only(right: 16),
-          child: _StatusPill(
-            icon: Icons.wifi_tethering,
-            label: '$peerCount 在线',
-            color: colors.tertiary,
+          child: Tooltip(
+            message: discoveryError ?? '在线设备数',
+            child: _StatusPill(
+              icon: discoveryError == null
+                  ? Icons.wifi_tethering
+                  : Icons.wifi_off,
+              label: discoveryError == null ? '$peerCount 在线' : '发现失败 · 重试中',
+              color: discoveryError == null ? colors.tertiary : colors.error,
+            ),
           ),
         ),
       ],

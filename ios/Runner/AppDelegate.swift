@@ -19,6 +19,14 @@ import Darwin
     )
     platformChannel.setMethodCallHandler { call, result in
       switch call.method {
+      case "availableBytes":
+        guard let path = call.arguments as? String,
+              let attrs = try? FileManager.default.attributesOfFileSystem(forPath: path),
+              let free = attrs[.systemFreeSize] as? NSNumber else {
+          result(FlutterError(code: "space_unavailable", message: nil, details: nil))
+          return
+        }
+        result(free.int64Value)
       case "getDeviceName":
         result(UIDevice.current.name)
       case "getBroadcastAddresses":

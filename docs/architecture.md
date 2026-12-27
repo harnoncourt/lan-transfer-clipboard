@@ -78,6 +78,8 @@ flowchart LR
 
 接收记录会持久化到应用支持目录中的 `received-items.json`，最多保留最近 300 条。记录只保存元数据：类型、标题、文本或文件路径、接收时间；文件本体仍保存在平台接收目录。
 
+同一 Dart isolate 中的写入按顺序执行，独立进程通过 `received-items.json.lock` 互斥。写入时先读取最新历史，再用同目录临时文件替换原文件。加载时跳过字段类型异常的记录；如果发现坏记录或整个 JSON 格式错误，下次改写前会将原文件备份为 `received-items.json.corrupt-时间戳`。备份可能包含剪贴板原文，应与收件记录一并保护。
+
 ### `HomeScreen`
 
 应用主界面，包含三个区域：
@@ -128,7 +130,9 @@ sequenceDiagram
   participant S as LanTransferService
   participant P as Peer HTTP Server
   UI->>S: sendClipboard(peer, text)
-  S->>P: POST /clipboard
+  S->>P: POST /offer/clipboard (size only)
+  P-->>S: accept + one-time token
+  S->>P: POST /clipboard + token
   P->>P: add ReceivedItem
   P-->>S: 204 No Content
   S-->>UI: success
@@ -142,7 +146,10 @@ sequenceDiagram
   participant S as LanTransferService
   participant P as Peer HTTP Server
   UI->>S: sendFile(peer, file)
-  S->>P: POST /file + X-File-Name
+  S->>P: POST /offer/file + name and size
+  P->>P: check disk, confirm receipt
+  P-->>S: accept + one-time token
+  S->>P: POST /file + token
   P->>P: save file to documents directory
   P-->>S: 204 No Content
   S-->>UI: success
@@ -156,8 +163,7 @@ sequenceDiagram
 
 - 没有身份认证。
 - 没有传输加密。
-- 没有接收确认。
-- 没有文件大小限制。
+- 接收前需手动确认，但设备名未经验证。
 - 没有断点续传。
 - 没有传输进度。
 - 没有后台服务。
@@ -170,7 +176,7 @@ sequenceDiagram
 
 1. 加入设备配对。
 2. 引入端到端加密。
-3. 加入接收确认和来源展示。
-4. 增加文件大小限制、进度、取消和失败重试。
+3. 在接收确认中展示已验证的身份。
+4. 增加进度、取消和失败重试。
 5. 用 mDNS/Bonjour 补强 UDP 广播发现。
 6. 实现移动端后台任务和通知。

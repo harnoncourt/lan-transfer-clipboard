@@ -10,6 +10,7 @@ import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.StandardMethodCodec
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileInputStream
@@ -23,7 +24,9 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, filesChannelName)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        MethodChannel(messenger, filesChannelName, StandardMethodCodec.INSTANCE,
+            messenger.makeBackgroundTaskQueue())
             .setMethodCallHandler { call, result ->
                 if (call.method != "saveToDownloads") {
                     result.notImplemented()
@@ -47,6 +50,14 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, platformChannelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "availableBytes" -> {
+                        try {
+                            val downloads = Environment.getExternalStorageDirectory()
+                            result.success(minOf(cacheDir.usableSpace, downloads.usableSpace))
+                        } catch (error: Exception) {
+                            result.error("space_unavailable", error.message, null)
+                        }
+                    }
                     "getDeviceName" -> result.success(deviceName())
                     "getWifiIpv4Address" -> result.success(wifiIpv4Address())
                     else -> result.notImplemented()
@@ -88,7 +99,6 @@ class MainActivity : FlutterActivity() {
             "LAN Transfer",
         )
         val displayName = uniqueFileName(downloadsFolder, fileName)
-        val publicPath = File(downloadsFolder, displayName).absolutePath
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
@@ -111,11 +121,14 @@ class MainActivity : FlutterActivity() {
 
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+                check(resolver.update(uri, values, null, null) == 1)
+                val actualName = resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+                    null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+                    ?: throw IllegalStateException("Download name unavailable")
                 return mapOf(
-                    "path" to publicPath,
+                    "path" to File(downloadsFolder, actualName).absolutePath,
                     "uri" to uri.toString(),
-                    "name" to displayName,
+                    "name" to actualName,
                 )
             } catch (error: Exception) {
                 resolver.delete(uri, null, null)
@@ -124,16 +137,22 @@ class MainActivity : FlutterActivity() {
         }
 
         downloadsFolder.mkdirs()
-        val destination = File(downloadsFolder, displayName)
-        FileInputStream(sourceFile).use { input ->
-            FileOutputStream(destination).use { output ->
-                input.copyTo(output)
+        var destination = File(downloadsFolder, displayName)
+        while (!destination.createNewFile()) {
+            destination = File(downloadsFolder, uniqueFileName(downloadsFolder, fileName))
+        }
+        try {
+            FileInputStream(sourceFile).use { input ->
+                FileOutputStream(destination).use { output -> input.copyTo(output) }
             }
+        } catch (error: Exception) {
+            destination.delete()
+            throw error
         }
         return mapOf(
             "path" to destination.absolutePath,
             "uri" to destination.toURI().toString(),
-            "name" to displayName,
+            "name" to destination.name,
         )
     }
 

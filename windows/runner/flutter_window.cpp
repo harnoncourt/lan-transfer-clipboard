@@ -1,5 +1,9 @@
 #include "flutter_window.h"
 
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+
+#include <filesystem>
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -25,6 +29,28 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  flutter::MethodChannel<flutter::EncodableValue> platform(
+      flutter_controller_->engine()->messenger(),
+      "app.local.lan_transfer_clipboard/platform",
+      &flutter::StandardMethodCodec::GetInstance());
+  platform.SetMethodCallHandler([](const auto& call, auto result) {
+    if (call.method_name() != "availableBytes") {
+      result->NotImplemented();
+      return;
+    }
+    const auto* path = std::get_if<std::string>(call.arguments());
+    if (!path) {
+      result->Error("invalid_path");
+      return;
+    }
+    std::error_code error;
+    const auto space = std::filesystem::space(std::filesystem::u8path(*path), error);
+    if (error || space.available == static_cast<uintmax_t>(-1)) {
+      result->Error("space_unavailable");
+      return;
+    }
+    result->Success(flutter::EncodableValue(static_cast<int64_t>(space.available)));
+  });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
