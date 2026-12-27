@@ -37,16 +37,22 @@ jobs:
         run: flutter build windows --release
 
       - name: Package ZIP
+        id: package
         shell: pwsh
         run: |
+          $info = (Get-Item "build\windows\x64\runner\Release\LAN Transfer.exe").VersionInfo
+          $version = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)"
+          $name = "LAN-Transfer-$version-windows-x64"
+          "name=$name" >> $env:GITHUB_OUTPUT
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive `
             -Path "build\windows\x64\runner\Release\*" `
-            -DestinationPath "dist\LAN-Transfer-0.1.1-windows-x64.zip" `
+            -DestinationPath "dist\$name.zip" `
             -Force
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LAN-Transfer-0.1.1-windows-x64
-          path: dist/LAN-Transfer-0.1.1-windows-x64.zip
+          name: ${{ steps.package.outputs.name }}
+          path: dist/${{ steps.package.outputs.name }}.zip
+          if-no-files-found: error

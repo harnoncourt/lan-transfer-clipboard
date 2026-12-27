@@ -210,7 +210,8 @@ void main() {
     final backup = history.parent
         .listSync()
         .whereType<File>()
-        .singleWhere((f) => f.path.startsWith('${history.path}.corrupt-'));
+        .singleWhere((f) =>
+            f.uri.pathSegments.last.startsWith('received-items.json.corrupt-'));
     expect(await backup.readAsString(), original);
   });
 
